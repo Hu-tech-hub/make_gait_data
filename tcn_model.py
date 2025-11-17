@@ -16,9 +16,11 @@ TCN (Temporal Convolutional Network) 기반 보폭 예측 모델
 import tensorflow as tf
 from tensorflow import keras
 from tensorflow.keras import layers
+from tensorflow.keras.utils import plot_model
 import numpy as np
 from typing import Dict, Optional, Tuple
 import logging
+import os
 
 # 로깅 설정
 logging.basicConfig(level=logging.INFO)
@@ -267,6 +269,58 @@ class StrideTCNModel:
             raise ValueError("Model not built yet. Call build_model() first.")
         return self.model.summary()
     
+    def plot_architecture(self, 
+                         filename: str = 'tcn_model_architecture.png',
+                         show_shapes: bool = True,
+                         show_layer_names: bool = True,
+                         show_dtype: bool = False,
+                         dpi: int = 150,
+                         expand_nested: bool = True):
+        """
+        모델 아키텍처 시각적 다이어그램 출력
+        
+        Args:
+            filename: 저장할 파일명 (PNG 형식)
+            show_shapes: 텐서 shape 표시 여부
+            show_layer_names: 레이어 이름 표시 여부
+            show_dtype: 데이터 타입 표시 여부
+            dpi: 이미지 해상도 (DPI)
+            expand_nested: 중첩된 레이어 확장 표시 여부
+        
+        Returns:
+            str: 저장된 파일 경로
+        """
+        if self.model is None:
+            raise ValueError("Model not built yet. Call build_model() first.")
+        
+        try:
+            # 모델 다이어그램 생성 및 저장
+            plot_model(
+                self.model,
+                to_file=filename,
+                show_shapes=show_shapes,
+                show_layer_names=show_layer_names,
+                show_dtype=show_dtype,
+                dpi=dpi,
+                expand_nested=expand_nested,
+                rankdir='TB'  # Top to Bottom 방향
+            )
+            
+            abs_path = os.path.abspath(filename)
+            logger.info(f"Model architecture diagram saved to: {abs_path}")
+            print(f"✅ 모델 다이어그램 저장 완료: {abs_path}")
+            
+            return abs_path
+            
+        except Exception as e:
+            logger.error(f"Failed to create model diagram: {e}")
+            print(f"❌ 다이어그램 생성 실패: {e}")
+            print("💡 Graphviz가 설치되어 있는지 확인해주세요:")
+            print("   - Windows: https://graphviz.org/download/")
+            print("   - 또는 conda install graphviz")
+            print("   - 또는 pip install graphviz")
+            return None
+    
     def save_model(self, filepath: str):
         """모델 저장"""
         if self.model is None:
@@ -422,5 +476,37 @@ if __name__ == "__main__":
     print(f"✅ 콜백 함수 생성 완료: {len(callbacks)}개")
     for i, callback in enumerate(callbacks):
         print(f"   {i+1}. {type(callback).__name__}")
+    
+    # 모델 아키텍처 다이어그램 생성 테스트
+    print("\n=== 모델 다이어그램 생성 테스트 ===")
+    tcn_model = StrideTCNModel(
+        tcn_filters=64,
+        tcn_stacks=4,
+        dropout_rate=0.1
+    )
+    tcn_model.build_model()
+    
+    # 기본 다이어그램
+    diagram_path = tcn_model.plot_architecture(
+        filename='tcn_model_basic.png',
+        show_shapes=True,
+        show_layer_names=True,
+        dpi=150
+    )
+    
+    # 상세 다이어그램 (중첩 레이어 확장)
+    if diagram_path:  # 첫 번째 생성이 성공한 경우만
+        detailed_path = tcn_model.plot_architecture(
+            filename='tcn_model_detailed.png',
+            show_shapes=True,
+            show_layer_names=True,
+            show_dtype=True,
+            dpi=200,
+            expand_nested=True
+        )
+        
+        print(f"📊 생성된 다이어그램:")
+        print(f"   • 기본: tcn_model_basic.png")
+        print(f"   • 상세: tcn_model_detailed.png")
     
     print("\n🎉 모든 테스트 완료!") 

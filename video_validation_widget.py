@@ -1,18 +1,28 @@
-import cv2
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
-from matplotlib.figure import Figure
-import matplotlib.patches as patches
+"""
+video_validation_widget_new.py - 분리된 모듈을 사용하는 새로운 비디오 검증 위젯
 
+이 모듈은 기능별로 분리된 모듈들을 통합하여 비디오 검증 기능을 제공합니다.
+
+Author: Assistant
+Date: 2025-06-14
+"""
+
+import os
+import cv2
+import time
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel, QPushButton,
-    QSlider, QTableWidget, QTableWidgetItem, QFileDialog, QMessageBox,
-    QSplitter, QFrame, QCheckBox, QSpinBox, QComboBox, QProgressBar, QTabWidget
+    QSlider, QCheckBox, QMessageBox
 )
-from PyQt5.QtCore import QTimer, Qt, pyqtSignal
-from PyQt5.QtGui import QImage, QPixmap, QFont, QPainter, QPen
+from PyQt5.QtCore import QTimer, Qt
+
+# 분리된 모듈들 임포트
+from session_manager import SessionManager
+from video_player_core import VideoPlayerCore
+from skeleton_analyzer import SkeletonAnalyzer
+from gait_analyzer import GaitAnalyzer
+from stride_analyzer import StrideAnalyzer
+from ui_renderer import UIRenderer
 
 # MediaPipe 임포트
 try:
@@ -21,992 +31,809 @@ try:
 except ImportError:
     MEDIAPIPE_AVAILABLE = False
 
-# 보행 계산 엔진 임포트
-try:
-    from gait_calculation_engine import GaitCalculationEngine
-    GAIT_ENGINE_AVAILABLE = True
-except ImportError:
-    GAIT_ENGINE_AVAILABLE = False
 
-
-class SessionManager:
-    """세션 간 데이터 관리 클래스"""
-    
-    def __init__(self):
-        self.reset()
-    
-    def reset(self):
-        """모든 세션 데이터 초기화"""
-        # 공통 데이터
-        self.video_path = None
-        self.video_fps = 30.0
-        self.total_frames = 0
-        
-        # 세션 1 결과: 라벨링 데이터
-        self.session1_completed = False
-        self.support_labels = None
-        self.joint_data = None
-        self.timestamps = None
-        
-        # 세션 2 결과: 보행 파라미터
-        self.session2_completed = False  
-        self.gait_parameters = None
-        self.stride_details = None
-        
-        # 세션 3 상태: 시각화
-        self.session3_ready = False
-        
-        print("🔄 세션 매니저 초기화 완료")
-    
-    def set_video_info(self, video_path, fps, total_frames):
-        """비디오 정보 설정"""
-        self.video_path = video_path
-        self.video_fps = fps
-        self.total_frames = total_frames
-        print(f"📹 비디오 정보 설정: {video_path}, {fps:.1f}fps, {total_frames}프레임")
-    
-    def complete_session1(self, support_labels, joint_data, timestamps):
-        """세션 1 완료 및 데이터 저장"""
-        self.support_labels = support_labels
-        self.joint_data = joint_data
-        self.timestamps = timestamps
-        self.session1_completed = True
-        print(f"✅ 세션 1 완료: {len(support_labels) if support_labels else 0}개 라벨, {len(joint_data) if joint_data else 0}개 관절 데이터")
-    
-    def complete_session2(self, gait_parameters, stride_details):
-        """세션 2 완료 및 데이터 저장"""
-        self.gait_parameters = gait_parameters
-        self.stride_details = stride_details
-        self.session2_completed = True
-        self.session3_ready = True
-        print(f"✅ 세션 2 완료: {len(stride_details) if stride_details else 0}개 stride 계산됨")
-    
-    def get_session_status(self):
-        """현재 세션 진행 상태 반환"""
-        if not self.session1_completed:
-            return 1, "세션 1: 라벨링 데이터 생성 필요"
-        elif not self.session2_completed:
-            return 2, "세션 2: 보행 파라미터 계산 필요"
-        elif self.session3_ready:
-            return 3, "세션 3: 시각화 준비 완료"
-        else:
-            return 0, "세션 진행 불가"
-
-
-class VideoPlayer(QLabel):
-    """비디오 플레이어 위젯 (세션 통합형)"""
+class IntegratedVideoPlayer(VideoPlayerCore):
+    """통합 비디오 플레이어 (분리된 모듈 사용)"""
     
     def __init__(self, session_manager):
-        super().__init__()
-        self.setMinimumSize(640, 480)
-        self.setStyleSheet("border: 2px solid gray;")
-        self.setAlignment(Qt.AlignCenter)
-        self.setText("비디오를 로드하세요")
+        super().__init__(session_manager)
         
-        # 세션 매니저 참조
-        self.session_manager = session_manager
+        # 분석기들 초기화
+        try:
+            self.skeleton_analyzer = SkeletonAnalyzer()
+        except ImportError as e:
+            print(f"Warning: skeleton_analyzer 모듈을 가져올 수 없습니다: {e}")
+            self.skeleton_analyzer = None
         
-        # 비디오 관련 변수들
-        self.cap = None
-        self.current_frame = 0
-        self.total_frames = 0
-        self.fps = 30.0
+        try:
+            self.ui_renderer = UIRenderer()
+        except ImportError as e:
+            print(f"Warning: ui_renderer 모듈을 가져올 수 없습니다: {e}")
+            self.ui_renderer = None
         
-        # MediaPipe 초기화
-        if MEDIAPIPE_AVAILABLE:
-            self.mp_pose = mp.solutions.pose
-            self.mp_drawing = mp.solutions.drawing_utils
-            self.pose = self.mp_pose.Pose(
-                static_image_mode=False,
-                model_complexity=1,
-                enable_segmentation=False,
-                min_detection_confidence=0.5,
-                min_tracking_confidence=0.5
-            )
-        
-        # 오버레이 설정
+        # 시각화 옵션들
         self.show_joints = True
         self.show_support_labels = True
+        self.show_gait_cycle = True
         self.show_stride_info = True
-        
-    def load_video(self, video_path):
-        """비디오 로드"""
-        if self.cap:
-            self.cap.release()
-            
-        self.cap = cv2.VideoCapture(video_path)
-        
-        if not self.cap.isOpened():
-            QMessageBox.warning(self, "오류", "비디오 파일을 열 수 없습니다.")
-            return False
-            
-        self.total_frames = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        self.fps = self.cap.get(cv2.CAP_PROP_FPS)
-        
-        # 세션 매니저에 비디오 정보 저장
-        self.session_manager.set_video_info(video_path, self.fps, self.total_frames)
-        
-        print(f"📹 비디오 로드 완료: {self.total_frames} 프레임, {self.fps:.1f} FPS")
-        return True
+        self.show_advanced_stride = True
     
-    def set_frame(self, frame_number):
-        """특정 프레임으로 이동"""
-        if not self.cap or frame_number < 0 or frame_number >= self.total_frames:
-            return
-            
-        self.current_frame = frame_number
-        self.cap.set(cv2.CAP_PROP_POS_FRAMES, frame_number)
-        ret, frame = self.cap.read()
-        
-        if not ret:
-            return
-            
-        # 프레임 처리 및 오버레이
-        frame = self.process_frame(frame)
-        
-        # Qt 이미지로 변환 및 표시
-        self.display_frame(frame)
+    @property
+    def external_support_labels(self):
+        """SessionManager의 external_support_labels에 접근"""
+        return getattr(self.session_manager, 'external_support_labels', None)
+    
+    @property 
+    def external_gait_data(self):
+        """SessionManager의 external_gait_data에 접근"""
+        return getattr(self.session_manager, 'external_gait_data', None)
     
     def process_frame(self, frame):
-        """프레임 처리 및 오버레이 추가"""
-        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        height, width = frame.shape[:2]
+        """프레임 처리 및 시각화"""
+        if frame is None:
+            return None
         
-        # 1. MediaPipe 관절 추정 및 그리기
-        if self.show_joints and MEDIAPIPE_AVAILABLE:
-            results = self.pose.process(frame_rgb)
-            if results.pose_landmarks:
-                # 관절 그리기
-                self.mp_drawing.draw_landmarks(
-                    frame_rgb, results.pose_landmarks, self.mp_pose.POSE_CONNECTIONS,
-                    self.mp_drawing.DrawingSpec(color=(0, 255, 0), thickness=2, circle_radius=3),
-                    self.mp_drawing.DrawingSpec(color=(0, 255, 255), thickness=2)
-                )
-        
-        # 2. 지지 라벨 정보 오버레이 (세션 1 결과 사용)
-        if self.show_support_labels and hasattr(self.session_manager, 'support_labels') and self.session_manager.support_labels:
-            frame_rgb = self.draw_support_labels(frame_rgb)
-        
-        # 3. 보폭 정보 오버레이 (세션 2 결과 사용)
-        if self.show_stride_info and hasattr(self.session_manager, 'stride_details') and self.session_manager.stride_details:
-            frame_rgb = self.draw_stride_info(frame_rgb)
-        
-        return cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
+        try:
+            # 성능 최적화: 골격 감지는 매 프레임 실행으로 변경
+            current_frame_num = getattr(self, 'current_frame', 0)
+            # skip_heavy_processing 제거 - 골격은 항상 표시
+            
+            # 1. 패딩이 추가된 프레임 생성
+            if self.ui_renderer:
+                padded_frame = self.ui_renderer.create_padded_frame(frame)
+                if padded_frame is None:
+                    padded_frame = frame
+            else:
+                padded_frame = frame
+            
+            # 2. MediaPipe 골격 감지 (개선된 설정)
+            pose_results = None
+            joint_coords = None
+            
+            if self.skeleton_analyzer and hasattr(self.skeleton_analyzer, 'mp_pose'):
+                with self.skeleton_analyzer.mp_pose.Pose(
+                    static_image_mode=False,
+                    model_complexity=1,  # 성능과 정확도 균형
+                    enable_segmentation=False,
+                    min_detection_confidence=0.5,  # 더 민감하게 감지
+                    min_tracking_confidence=0.5,   # 더 부드러운 추적
+                    smooth_landmarks=True
+                ) as pose:
+                    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    pose_results = pose.process(frame_rgb)
+                    
+                    # 골격 분석 및 시각화
+                    if pose_results and pose_results.pose_landmarks:
+                        # 골격 그리기 (원본 프레임 영역에)
+                        height, width = frame.shape[:2]
+                        padding_width = 300
+                        
+                        # 원본 프레임 영역에 골격 표시
+                        frame_region = padded_frame[:, padding_width:padding_width + width]
+                        joint_coords = self.skeleton_analyzer.draw_enhanced_skeleton(frame_region, pose_results)
+                        
+                        # 골격 분석기에 gait 데이터 설정
+                        if self.external_support_labels:
+                            self.skeleton_analyzer.set_gait_data(self.external_support_labels, self.fps)
+                    else:
+                        # 골격을 찾지 못했을 때 디버그 정보
+                        if current_frame_num % 30 == 0:  # 1초마다 한 번
+                            print(f"🔍 DEBUG - 골격 감지 실패: frame={current_frame_num}")
+            
+            # 3. 모든 UI 요소 렌더링 (패딩 영역에) - 항상 실행
+            if self.ui_renderer:
+                current_time = getattr(self, 'current_frame', 0) / self.fps
+                
+                # 현재 라벨 찾기
+                current_label = self.find_current_label(current_time)
+                
+                # 디버그 정보 (매 30프레임마다만 - 1초에 한 번)
+                if current_frame_num % 30 == 0:
+                    debug_labels_count = len(self.external_support_labels) if self.external_support_labels else 0
+                    skeleton_status = "감지됨" if (pose_results and pose_results.pose_landmarks) else "감지안됨"
+                    print(f"🎨 DEBUG - 골격={skeleton_status}, labels={debug_labels_count}, current_label={'있음' if current_label else '없음'}, time={current_time:.2f}s")
+                
+                # 좌측 상단: 현재 stance 정보
+                if self.show_support_labels and current_label:
+                    self.ui_renderer.draw_left_stance_info(padded_frame, current_label, current_time)
+                
+                # 중앙 상단: 보행 주기 진행 그래프
+                if self.show_gait_cycle and self.external_support_labels:
+                    self.ui_renderer.draw_center_gait_progress(
+                        padded_frame, self.external_support_labels, current_time, self.fps
+                    )
+                
+                # 좌측 중앙: 주기 진행 원형 그림
+                if self.show_gait_cycle and self.external_support_labels:
+                    self.ui_renderer.draw_left_gait_cycle_circle(
+                        padded_frame, self.external_support_labels, current_time, self.fps
+                    )
+                
+                # 우측 중앙: 보폭 검출 설명
+                if self.show_stride_info and self.external_support_labels:
+                    self.ui_renderer.draw_right_stride_detection(
+                        padded_frame, self.external_support_labels, current_time, self.fps, joint_coords
+                    )
+            
+            # 4. 성능 최적화 (UI만)
+            if self.ui_renderer:
+                self.ui_renderer.update_visualization_performance()
+            
+            return padded_frame
+            
+        except Exception as e:
+            print(f"ERROR: process_frame 처리 중 오류 발생: {e}")
+            import traceback
+            traceback.print_exc()
+            return frame
     
-    def draw_support_labels(self, frame_rgb):
-        """지지 라벨 정보 그리기 (세션 1 데이터 사용)"""
-        current_time = self.current_frame / self.fps
-        
-        # 현재 시간에 해당하는 라벨 찾기
-        current_phase = "unknown"
-        
-        # support_labels가 존재하는지 확인
-        if not hasattr(self.session_manager, 'support_labels') or not self.session_manager.support_labels:
-            # 라벨이 없는 경우 기본 정보만 표시
-            height, width = frame_rgb.shape[:2]
-            cv2.rectangle(frame_rgb, (10, 10), (350, 60), (128, 128, 128), -1)
-            cv2.rectangle(frame_rgb, (10, 10), (350, 60), (0, 0, 0), 2)
-            cv2.putText(frame_rgb, "Support: No Labels", (20, 35), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-            cv2.putText(frame_rgb, f"Frame: {self.current_frame}", (20, 55), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+    def render_integrated_overlays(self, frame_rgb, pose_results=None):
+        """통합 오버레이 렌더링 (분리된 모듈 사용)"""
+        if not self.ui_renderer.visualization_state['rendering_enabled']:
             return frame_rgb
         
-        for label in self.session_manager.support_labels:
-            start_time = label.get('start_frame', 0) / self.fps
-            end_time = label.get('end_frame', 0) / self.fps
-            
-            if start_time <= current_time <= end_time:
-                current_phase = label.get('phase', 'unknown')
-                break
+        # 성능 모니터링
+        self.ui_renderer.update_visualization_performance()
         
-        # 라벨에 따른 색상 설정
-        color_map = {
-            'double_support': (255, 100, 100),  # 빨간색 계열
-            'single_support_left': (100, 255, 100),  # 초록색 계열
-            'left_support': (100, 255, 100),
-            'single_support_right': (100, 100, 255),  # 파란색 계열
-            'right_support': (100, 100, 255),
-            'double_stance': (255, 100, 100),
-            'left_stance': (100, 255, 100),
-            'right_stance': (100, 100, 255),
-            'unknown': (128, 128, 128)  # 회색
+        # 프레임 스킵 (성능 모드)
+        if (self.ui_renderer.visualization_state['performance_mode'] and 
+            self.current_frame % self.ui_renderer.optimization_settings['skip_frames'] != 0):
+            return frame_rgb
+        
+        height, width = frame_rgb.shape[:2]
+        current_time = self.current_frame / self.fps
+        
+        # 1. 골격 시각화 그룹
+        if self.ui_renderer.visualization_groups['skeleton']['enabled']:
+            if pose_results and self.show_joints:
+                self.ui_renderer.safe_render_with_error_handling(
+                    self.skeleton_analyzer.draw_enhanced_skeleton, frame_rgb, pose_results
+                )
+                
+                # 관절 라벨 표시
+                if self.show_joint_labels:
+                    joint_coords = self.skeleton_analyzer.extract_joint_coordinates(pose_results, height, width)
+                    self.skeleton_analyzer.draw_joint_labels(frame_rgb, joint_coords)
+                
+                # 관절 좌표 표시
+                if self.show_joint_coords:
+                    self.skeleton_analyzer.draw_joint_coordinates(frame_rgb, pose_results)
+        
+        # 2. 보행 분석 그룹
+        if self.ui_renderer.visualization_groups['gait_analysis']['enabled']:
+            support_labels = self.session_manager.external_support_labels
+            
+            # 지지 라벨 표시
+            if support_labels and self.show_support_labels:
+                self.render_support_labels(frame_rgb, support_labels, current_time, height, width)
+        
+        # 3. 보폭 분석 그룹
+        if self.ui_renderer.visualization_groups['stride_analysis']['enabled'] and self.show_stride_info:
+            if pose_results:
+                joint_coords = self.skeleton_analyzer.extract_joint_coordinates(pose_results, height, width)
+                self.stride_analyzer.update_stride_positions(joint_coords, self.current_frame, self.fps)
+                
+                # 보폭 시각화
+                self.stride_analyzer.draw_foot_trajectories(frame_rgb)
+                self.stride_analyzer.draw_stride_measurements(frame_rgb)
+                self.stride_analyzer.draw_stride_info_panel(frame_rgb)
+                
+                # 고급 보폭 분석
+                if self.show_advanced_stride:
+                    self.stride_analyzer.draw_advanced_stride_analysis(frame_rgb)
+        
+        # 4. 통합 상태 표시
+        self.ui_renderer.draw_integrated_status_panel(frame_rgb)
+        
+        return frame_rgb    
+    
+    def draw_support_labels(self, frame_rgb, support_labels=None):
+        """이전 방식 호환성을 위한 메소드 (deprecated)"""
+        if support_labels is None:
+            support_labels = self.session_manager.external_support_labels
+        
+        if not support_labels:
+            return frame_rgb
+            
+        height, width = frame_rgb.shape[:2]
+        current_time = self.current_frame / self.fps
+        
+        # 새로운 방식으로 리다이렉트
+        self.render_support_labels(frame_rgb, support_labels, current_time, height, width)
+        return frame_rgb
+    
+    def render_support_labels(self, frame_rgb, support_labels, current_time, height, width):
+        """지지 라벨 렌더링"""
+        # 현재 라벨 찾기
+        current_label = self.find_current_label(current_time)
+        
+        if current_label:
+            # 메인 stance 표시 (상단)
+            self.draw_main_stance_display(frame_rgb, current_label, width)
+            
+            # 타임라인 (하단)
+            self.gait_analyzer.draw_gait_timeline(frame_rgb, support_labels, current_time, width, height, self.fps)
+        else:
+            # 라벨이 없을 때 안내 메시지
+            self.draw_no_labels_message(frame_rgb, width, height)
+    
+    def draw_main_stance_display(self, frame_rgb, current_label, width):
+        """메인 stance 표시 (상단 중앙)"""
+        phase = current_label.get('phase', 'unknown')
+        
+        # 메인 표시 영역
+        display_width = 400
+        display_height = 80
+        display_x = (width - display_width) // 2
+        display_y = 20
+        
+        # 배경
+        overlay = frame_rgb.copy()
+        cv2.rectangle(overlay, (display_x, display_y), (display_x + display_width, display_y + display_height), (20, 20, 20), -1)
+        cv2.addWeighted(overlay, 0.8, frame_rgb, 0.2, 0, frame_rgb)
+        
+        # 테두리
+        cv2.rectangle(frame_rgb, (display_x, display_y), (display_x + display_width, display_y + display_height), (255, 255, 255), 2)
+        
+        # Phase별 색상 및 텍스트
+        phase_info = {
+            'left_stance': ('LEFT STANCE', (0, 255, 0)),
+            'right_stance': ('RIGHT STANCE', (255, 0, 0)),
+            'double_stance': ('DOUBLE STANCE', (255, 255, 0)),
+            'double_support': ('DOUBLE SUPPORT', (255, 255, 0)),
+            'swing_left': ('LEFT SWING', (100, 255, 100)),
+            'swing_right': ('RIGHT SWING', (100, 100, 255))
         }
         
-        color = color_map.get(current_phase, (128, 128, 128))
+        phase_text, phase_color = phase_info.get(phase, (phase.upper(), (255, 255, 255)))
         
-        # 상단에 라벨 정보 표시
-        height, width = frame_rgb.shape[:2]
-        cv2.rectangle(frame_rgb, (10, 10), (350, 60), color, -1)
-        cv2.rectangle(frame_rgb, (10, 10), (350, 60), (0, 0, 0), 2)
+        # 메인 텍스트
+        text_size = cv2.getTextSize(phase_text, cv2.FONT_HERSHEY_SIMPLEX, 1.2, 2)[0]
+        text_x = display_x + (display_width - text_size[0]) // 2
+        text_y = display_y + 45
         
-        label_text = current_phase.replace('_', ' ').title()
-        cv2.putText(frame_rgb, f"Support: {label_text}", (20, 35), 
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-        cv2.putText(frame_rgb, f"Frame: {self.current_frame}", (20, 55), 
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        
-        return frame_rgb
-    
-    def draw_stride_info(self, frame_rgb):
-        """보폭 정보 그리기 (세션 2 데이터 사용)"""
-        current_time = self.current_frame / self.fps
-        height, width = frame_rgb.shape[:2]
-        
-        # stride_details가 존재하는지 확인
-        if not hasattr(self.session_manager, 'stride_details') or not self.session_manager.stride_details:
-            # stride 정보가 없는 경우 기본 정보만 표시
-            info_x = width - 400
-            info_y = 10
-            
-            cv2.rectangle(frame_rgb, (info_x, info_y), (width - 10, info_y + 80), 
-                         (50, 50, 50), -1)
-            cv2.rectangle(frame_rgb, (info_x, info_y), (width - 10, info_y + 80), 
-                         (255, 255, 255), 2)
-            
-            cv2.putText(frame_rgb, "No Stride Data", (info_x + 10, info_y + 30),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
-            cv2.putText(frame_rgb, "Complete Session 2", (info_x + 10, info_y + 55),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        else:
-            # 현재 시간에 해당하는 stride 정보 찾기
-            current_stride = None
-            for stride in self.session_manager.stride_details:
-                start_time = stride.get('start_time', 0)
-                end_time = stride.get('end_time', 0)
-                
-                if start_time <= current_time <= end_time:
-                    current_stride = stride
-                    break
-            
-            if current_stride is not None:
-                # 우측 상단에 stride 정보 표시
-                info_x = width - 400
-                info_y = 10
-                
-                # 배경 박스
-                cv2.rectangle(frame_rgb, (info_x, info_y), (width - 10, info_y + 140), 
-                             (50, 50, 50), -1)
-                cv2.rectangle(frame_rgb, (info_x, info_y), (width - 10, info_y + 140), 
-                             (255, 255, 255), 2)
-                
-                # 정보 텍스트
-                foot = current_stride.get('foot', 'unknown')
-                stride_time = current_stride.get('stride_time', 0)
-                stride_length = current_stride.get('stride_length', 0)
-                velocity = current_stride.get('velocity', 0)
-                
-                # gait_parameters가 존재하는지 확인
-                method = 'unknown'
-                if hasattr(self.session_manager, 'gait_parameters') and self.session_manager.gait_parameters:
-                    method = self.session_manager.gait_parameters.get('calculation_method', 'unknown')
-                
-                texts = [
-                    f"Active Stride: {foot.upper()} foot",
-                    f"Time: {stride_time:.3f} s",
-                    f"Length: {stride_length:.3f} m", 
-                    f"Velocity: {velocity:.3f} m/s",
-                    f"Method: {method.replace('_', ' ').title()}"
-                ]
-                
-                for i, text in enumerate(texts):
-                    cv2.putText(frame_rgb, text, (info_x + 10, info_y + 25 + i * 22),
-                               cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
-        
-        # 하단에 전체 진행 상황 표시 (항상 표시)
-        progress_y = height - 40
-        cv2.rectangle(frame_rgb, (10, progress_y), (width - 10, height - 10),
-                     (0, 0, 0), -1)
-        
-        # 진행 바
-        progress = self.current_frame / max(1, self.total_frames - 1)
-        progress_width = int((width - 40) * progress)
-        cv2.rectangle(frame_rgb, (20, progress_y + 10), (20 + progress_width, height - 20),
-                     (0, 255, 0), -1)
+        cv2.putText(frame_rgb, phase_text, (text_x, text_y),
+                   cv2.FONT_HERSHEY_SIMPLEX, 1.2, phase_color, 3)
         
         # 시간 정보
-        current_time_str = f"{current_time:.2f}s"
-        total_time = self.total_frames / self.fps
-        total_time_str = f"{total_time:.2f}s"
-        
-        cv2.putText(frame_rgb, f"{current_time_str} / {total_time_str}", 
-                   (20, progress_y + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, 
-                   (255, 255, 255), 1)
-        
-        return frame_rgb
+        current_time = self.current_frame / self.fps
+        time_text = f"Time: {current_time:.2f}s"
+        cv2.putText(frame_rgb, time_text, (display_x + 10, display_y + 70),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)    
     
-    def display_frame(self, frame):
-        """프레임을 화면에 표시"""
-        height, width, channel = frame.shape
-        bytes_per_line = 3 * width
+    def draw_no_labels_message(self, frame_rgb, width, height):
+        """라벨이 없을 때 안내 메시지"""
+        message = "No gait labels available for current time"
+        text_size = cv2.getTextSize(message, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)[0]
+        text_x = (width - text_size[0]) // 2
+        text_y = height // 2
         
-        q_image = QImage(frame.data, width, height, bytes_per_line, QImage.Format_RGB888)
+        # 배경
+        bg_x = text_x - 20
+        bg_y = text_y - 30
+        bg_width = text_size[0] + 40
+        bg_height = 50
         
-        # 위젯 크기에 맞게 스케일링
-        pixmap = QPixmap.fromImage(q_image)
-        scaled_pixmap = pixmap.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        overlay = frame_rgb.copy()
+        cv2.rectangle(overlay, (bg_x, bg_y), (bg_x + bg_width, bg_y + bg_height), (100, 100, 100), -1)
+        cv2.addWeighted(overlay, 0.7, frame_rgb, 0.3, 0, frame_rgb)
         
-        self.setPixmap(scaled_pixmap)
+        cv2.putText(frame_rgb, message, (text_x, text_y),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+    
+    def render_padding_info(self, padded_frame, original_width, padding_width):
+        """패딩 영역에 정보 표시"""
+        height = padded_frame.shape[0]
+        
+        # 좌측 패널에 정보 표시
+        self.ui_renderer.draw_left_panel_info(padded_frame, height, padding_width, self)
+        
+        # 우측 패널에 정보 표시
+        self.ui_renderer.draw_right_panel_info(padded_frame, height, padding_width, original_width, self, self.session_manager)
+
+    def find_current_label(self, current_time):
+        """현재 시간에 해당하는 라벨 찾기"""
+        if not self.external_support_labels:
+            return None
+        
+        for label in self.external_support_labels:
+            start_time = label.get('start_frame', 0) / self.fps
+            end_time = label.get('end_frame', 0) / self.fps
+            if start_time <= current_time <= end_time:
+                return label
+        return None
 
 
 class VideoValidationWidget(QWidget):
-    """비디오 검증 메인 위젯 (세션 통합형)"""
-    
-    # 세션 완료 시그널
-    session_completed = pyqtSignal(int)  # 세션 번호 전달
+    """비디오 검증 위젯 - 분리된 모듈 사용"""
     
     def __init__(self):
         super().__init__()
-        
-        # 세션 매니저 초기화
         self.session_manager = SessionManager()
-        
         self.init_ui()
-        
-        # 타이머 설정 (자동 재생용)
         self.timer = QTimer()
-        self.timer.timeout.connect(self.next_frame)
-        self.is_playing = False
-        
-        # 초기 상태 업데이트
-        self.update_session_status()
+        self.timer.timeout.connect(self.update_video)
+        self.playing = False
+        self.playback_speed = 1.0  # 재생 속도 (1.0 = 정상 속도)
+        self.frame_skip = 1  # 프레임 건너뛰기
         
     def init_ui(self):
         """UI 초기화"""
         layout = QVBoxLayout(self)
         
-        # 상단: 세션 진행 상태
-        session_group = QGroupBox("🎯 세션 진행 상태")
-        session_layout = QVBoxLayout(session_group)
+        # 세션 상태 패널
+        self.add_session_status_panel(layout)
         
-        # 세션 상태 표시
-        status_layout = QHBoxLayout()
+        # 비디오 플레이어 (분리된 모듈 사용)
+        self.video_player = IntegratedVideoPlayer(self.session_manager)
+        layout.addWidget(self.video_player)
         
-        self.session_status_label = QLabel("세션 1: 라벨링 데이터 생성 필요")
-        self.session_status_label.setFont(QFont("Arial", 12, QFont.Bold))
-        
-        self.session_progress = QProgressBar()
-        self.session_progress.setRange(0, 3)
-        self.session_progress.setValue(0)
-        
-        status_layout.addWidget(self.session_status_label)
-        status_layout.addWidget(self.session_progress)
-        
-        session_layout.addLayout(status_layout)
-        
-        # 세션 제어 버튼
-        session_btn_layout = QHBoxLayout()
-        
-        self.load_video_btn = QPushButton("📹 비디오 로드")
-        self.load_video_btn.clicked.connect(self.load_video)
-        
-        self.process_session_btn = QPushButton("▶️ 다음 세션 진행")
-        self.process_session_btn.clicked.connect(self.process_current_session)
-        self.process_session_btn.setEnabled(False)
-        
-        self.reset_btn = QPushButton("🔄 세션 초기화")
-        self.reset_btn.clicked.connect(self.reset_sessions)
-        
-        session_btn_layout.addWidget(self.load_video_btn)
-        session_btn_layout.addWidget(self.process_session_btn)
-        session_btn_layout.addWidget(self.reset_btn)
-        session_btn_layout.addStretch()
-        
-        session_layout.addLayout(session_btn_layout)
-        
-        layout.addWidget(session_group)
-        
-        # 중앙: 메인 컨텐츠 (좌측 비디오, 우측 그래프)
-        main_splitter = QSplitter(Qt.Horizontal)
-        
-        # 좌측: 비디오 플레이어
-        video_widget = QWidget()
-        video_layout = QVBoxLayout(video_widget)
-        
-        self.video_player = VideoPlayer(self.session_manager)
-        video_layout.addWidget(self.video_player)
+        # 통합 제어 패널
+        self.add_integrated_control_panel(layout)
         
         # 비디오 컨트롤
-        control_group = QGroupBox("🎮 재생 컨트롤")
-        control_layout = QVBoxLayout(control_group)
+        self.add_video_controls(layout)
         
-        # 재생 버튼들
-        button_layout = QHBoxLayout()
-        
-        self.play_btn = QPushButton("▶️ 재생")
-        self.play_btn.clicked.connect(self.toggle_play)
-        self.play_btn.setEnabled(False)
-        
-        self.prev_btn = QPushButton("⏮️ 이전")
-        self.prev_btn.clicked.connect(self.prev_frame)
-        self.prev_btn.setEnabled(False)
-        
-        self.next_btn = QPushButton("⏭️ 다음")  
-        self.next_btn.clicked.connect(self.next_frame)
-        self.next_btn.setEnabled(False)
-        
-        button_layout.addWidget(self.prev_btn)
-        button_layout.addWidget(self.play_btn)
-        button_layout.addWidget(self.next_btn)
-        button_layout.addStretch()
-        
-        control_layout.addLayout(button_layout)
-        
-        # 프레임 슬라이더
-        self.frame_slider = QSlider(Qt.Horizontal)
-        self.frame_slider.valueChanged.connect(self.slider_changed)
-        self.frame_slider.setEnabled(False)
-        control_layout.addWidget(self.frame_slider)
-        
-        # 표시 옵션
-        option_layout = QHBoxLayout()
-        
-        self.joints_check = QCheckBox("관절 표시")
-        self.joints_check.setChecked(True)
-        self.joints_check.toggled.connect(self.update_display_options)
-        
-        self.labels_check = QCheckBox("지지 라벨")
-        self.labels_check.setChecked(True)
-        self.labels_check.toggled.connect(self.update_display_options)
-        
-        self.stride_check = QCheckBox("보폭 정보")
-        self.stride_check.setChecked(True)
-        self.stride_check.toggled.connect(self.update_display_options)
-        
-        option_layout.addWidget(self.joints_check)
-        option_layout.addWidget(self.labels_check)
-        option_layout.addWidget(self.stride_check)
-        option_layout.addStretch()
-        
-        control_layout.addLayout(option_layout)
-        
-        video_layout.addWidget(control_group)
-        
-        # 우측: 실시간 그래프
-        graph_widget = QWidget()
-        graph_layout = QVBoxLayout(graph_widget)
-        
-        # Matplotlib 캔버스
-        self.figure = Figure(figsize=(10, 8))
-        self.canvas = FigureCanvas(self.figure)
-        graph_layout.addWidget(self.canvas)
-        
-        # 스플리터에 추가
-        main_splitter.addWidget(video_widget)
-        main_splitter.addWidget(graph_widget)
-        main_splitter.setSizes([600, 400])
-        
-        layout.addWidget(main_splitter)
-        
-        # 하단: 상태 정보
-        status_group = QGroupBox("📊 상태 정보")
+        self.setLayout(layout)    
+    
+    def add_session_status_panel(self, layout):
+        """세션 상태 패널"""
+        status_group = QGroupBox("📊 세션 상태")
         status_layout = QHBoxLayout(status_group)
         
-        self.status_label = QLabel("비디오를 로드하고 세션을 진행하세요")
-        status_layout.addWidget(self.status_label)
+        self.session_status_label = QLabel("외부 데이터 대기 중...")
+        self.session_status_label.setStyleSheet("color: orange; font-weight: bold;")
+        
+        self.refresh_session_btn = QPushButton("🔄 세션 새로고침")
+        self.refresh_session_btn.clicked.connect(self.refresh_session_status)
+        
+        status_layout.addWidget(self.session_status_label)
+        status_layout.addWidget(self.refresh_session_btn)
+        status_layout.addStretch()
         
         layout.addWidget(status_group)
     
+    def add_integrated_control_panel(self, layout):
+        """통합 제어 패널 추가"""
+        # 고급 제어 그룹
+        advanced_group = QGroupBox("🚀 통합 제어 및 최적화")
+        advanced_layout = QVBoxLayout(advanced_group)
+        
+        # 성능 모드 컨트롤
+        performance_layout = QHBoxLayout()
+        
+        self.performance_mode_check = QCheckBox("⚡ 성능 우선 모드")
+        self.performance_mode_check.setChecked(False)
+        self.performance_mode_check.toggled.connect(self.toggle_performance_mode)
+        
+        self.auto_optimize_check = QCheckBox("🤖 자동 최적화")
+        self.auto_optimize_check.setChecked(True)
+        
+        self.error_recovery_check = QCheckBox("🛡️ 오류 복구")
+        self.error_recovery_check.setChecked(True)
+        
+        performance_layout.addWidget(self.performance_mode_check)
+        performance_layout.addWidget(self.auto_optimize_check)
+        performance_layout.addWidget(self.error_recovery_check)
+        performance_layout.addStretch()
+        
+        # 그룹 제어
+        group_layout = QHBoxLayout()
+        
+        self.skeleton_group_check = QCheckBox("🦴 골격 그룹")
+        self.skeleton_group_check.setChecked(True)
+        self.skeleton_group_check.toggled.connect(self.toggle_skeleton_group)
+        
+        self.gait_group_check = QCheckBox("🔄 보행 그룹")
+        self.gait_group_check.setChecked(True)
+        self.gait_group_check.toggled.connect(self.toggle_gait_group)
+        
+        self.stride_group_check = QCheckBox("🚶 보폭 그룹")
+        self.stride_group_check.setChecked(True)
+        self.stride_group_check.toggled.connect(self.toggle_stride_group)
+        
+        group_layout.addWidget(self.skeleton_group_check)
+        group_layout.addWidget(self.gait_group_check)
+        group_layout.addWidget(self.stride_group_check)
+        group_layout.addStretch()
+        
+        advanced_layout.addLayout(performance_layout)
+        advanced_layout.addLayout(group_layout)
+        
+        layout.addWidget(advanced_group)    
+    def add_video_controls(self, layout):
+        """비디오 컨트롤 추가"""
+        control_group = QGroupBox("🎮 비디오 컨트롤")
+        control_layout = QVBoxLayout(control_group)
+        
+        # 재생 컨트롤
+        play_layout = QHBoxLayout()
+        
+        self.play_btn = QPushButton("▶️ 재생")
+        self.play_btn.clicked.connect(self.toggle_play)
+        
+        self.stop_btn = QPushButton("⏹️ 정지")
+        self.stop_btn.clicked.connect(self.stop_video)
+        
+        self.load_btn = QPushButton("📂 비디오 로드")
+        self.load_btn.clicked.connect(self.load_video)
+        
+        self.save_skeleton_btn = QPushButton("💾 골격 영상 저장")
+        self.save_skeleton_btn.clicked.connect(self.save_skeleton_video)
+        self.save_skeleton_btn.setEnabled(False)  # 비디오 로드 후 활성화
+        
+        play_layout.addWidget(self.play_btn)
+        play_layout.addWidget(self.stop_btn)
+        play_layout.addWidget(self.load_btn)
+        play_layout.addWidget(self.save_skeleton_btn)
+        play_layout.addStretch()
+        
+        # 프레임 슬라이더
+        self.frame_slider = QSlider(Qt.Horizontal)
+        self.frame_slider.setMinimum(0)
+        self.frame_slider.setMaximum(0)
+        self.frame_slider.valueChanged.connect(self.seek_frame)
+        
+        # 재생 속도 컨트롤
+        speed_layout = QHBoxLayout()
+        
+        speed_layout.addWidget(QLabel("재생 속도:"))
+        
+        self.speed_0_5x_btn = QPushButton("0.5x")
+        self.speed_1x_btn = QPushButton("1x")
+        self.speed_2x_btn = QPushButton("2x")
+        self.speed_4x_btn = QPushButton("4x")
+        self.speed_8x_btn = QPushButton("8x")
+        
+        # 현재 속도 표시
+        self.speed_1x_btn.setStyleSheet("background-color: #4CAF50; color: white;")
+        
+        self.speed_0_5x_btn.clicked.connect(lambda: self.set_playback_speed(0.5))
+        self.speed_1x_btn.clicked.connect(lambda: self.set_playback_speed(1.0))
+        self.speed_2x_btn.clicked.connect(lambda: self.set_playback_speed(2.0))
+        self.speed_4x_btn.clicked.connect(lambda: self.set_playback_speed(4.0))
+        self.speed_8x_btn.clicked.connect(lambda: self.set_playback_speed(8.0))
+        
+        speed_layout.addWidget(self.speed_0_5x_btn)
+        speed_layout.addWidget(self.speed_1x_btn)
+        speed_layout.addWidget(self.speed_2x_btn)
+        speed_layout.addWidget(self.speed_4x_btn)
+        speed_layout.addWidget(self.speed_8x_btn)
+        speed_layout.addStretch()
+        
+        # 저장 진행 상태
+        self.save_progress_label = QLabel("")
+        self.save_progress_label.setStyleSheet("color: blue; font-weight: bold;")
+        self.save_progress_label.hide()  # 기본적으로 숨김
+        
+        # 프레임 정보
+        self.frame_info_label = QLabel("프레임: 0 / 0")
+        
+        control_layout.addLayout(play_layout)
+        control_layout.addLayout(speed_layout)
+        control_layout.addWidget(self.frame_slider)
+        control_layout.addWidget(self.save_progress_label)
+        control_layout.addWidget(self.frame_info_label)
+        
+        layout.addWidget(control_group)
+    
+    # ============== 이벤트 핸들러 메소드들 ==============
+    
+    def refresh_session_status(self):
+        """세션 상태 새로고침"""
+        progress, message = self.session_manager.get_session_status()
+        
+        if progress == 0:
+            self.session_status_label.setText("❌ " + message)
+            self.session_status_label.setStyleSheet("color: red; font-weight: bold;")
+        elif progress == 1:
+            self.session_status_label.setText("⚠️ " + message)
+            self.session_status_label.setStyleSheet("color: orange; font-weight: bold;")
+        elif progress == 3:
+            self.session_status_label.setText("✅ " + message)
+            self.session_status_label.setStyleSheet("color: green; font-weight: bold;")
+        
+        print(f"세션 상태 새로고침: {message}")
+    
+    def toggle_performance_mode(self, checked):
+        """성능 모드 토글"""
+        if checked:
+            self.video_player.ui_renderer.enable_performance_mode()
+        else:
+            self.video_player.ui_renderer.disable_performance_mode()
+    
+    def toggle_skeleton_group(self, checked):
+        """골격 그룹 토글"""
+        self.video_player.ui_renderer.visualization_groups['skeleton']['enabled'] = checked
+        print(f"골격 그룹: {'활성화' if checked else '비활성화'}")
+    
+    def toggle_gait_group(self, checked):
+        """보행 그룹 토글"""
+        self.video_player.ui_renderer.visualization_groups['gait_analysis']['enabled'] = checked
+        print(f"보행 그룹: {'활성화' if checked else '비활성화'}")
+    
+    def toggle_stride_group(self, checked):
+        """보폭 그룹 토글"""
+        self.video_player.ui_renderer.visualization_groups['stride_analysis']['enabled'] = checked
+        print(f"보폭 그룹: {'활성화' if checked else '비활성화'}")
+    
     def load_video(self):
-        """비디오 파일 로드"""
+        """비디오 로드"""
+        from PyQt5.QtWidgets import QFileDialog
+        
         file_path, _ = QFileDialog.getOpenFileName(
-            self, "비디오 파일 선택", "", "Video Files (*.mp4 *.avi *.mov *.mkv)"
+            self, "비디오 파일 선택", "", 
+            "Video files (*.mp4 *.avi *.mov *.mkv);;All files (*.*)"
         )
         
         if file_path:
             if self.video_player.load_video(file_path):
-                # 슬라이더 설정
-                self.frame_slider.setRange(0, self.video_player.total_frames - 1)
-                self.frame_slider.setValue(0)
-                
-                # 첫 프레임 표시
+                self.frame_slider.setMaximum(self.video_player.total_frames - 1)
+                self.update_frame_info()
                 self.video_player.set_frame(0)
-                
-                # 비디오 컨트롤 활성화
-                self.play_btn.setEnabled(True)
-                self.prev_btn.setEnabled(True)
-                self.next_btn.setEnabled(True)
-                self.frame_slider.setEnabled(True)
-                
-                self.update_session_status()
-    
-    def process_current_session(self):
-        """현재 세션 진행"""
-        current_session, _ = self.session_manager.get_session_status()
-        
-        if current_session == 1:
-            self.process_session1()
-        elif current_session == 2:
-            self.process_session2()
-        elif current_session == 3:
-            self.enable_session3()
-    
-    def process_session1(self):
-        """세션 1: 라벨링 데이터 생성 및 관절 추출"""
-        if not self.session_manager.video_path:
-            QMessageBox.warning(self, "오류", "먼저 비디오를 로드하세요.")
-            return
-        
-        if not MEDIAPIPE_AVAILABLE:
-            QMessageBox.warning(self, "오류", "MediaPipe가 설치되어 있지 않습니다.")
-            return
-        
-        self.status_label.setText("세션 1 진행 중: 관절 추출 및 라벨링...")
-        
-        try:
-            # MediaPipe로 관절 데이터 추출
-            joint_data, timestamps = self.extract_joint_data()
-            
-            # 간단한 지지 라벨 생성 (더미 데이터 - 실제로는 더 정교한 알고리즘 필요)
-            support_labels = self.generate_support_labels(len(joint_data))
-            
-            # 세션 1 완료
-            self.session_manager.complete_session1(support_labels, joint_data, timestamps)
-            
-            self.status_label.setText("✅ 세션 1 완료: 관절 데이터 및 지지 라벨 생성됨")
-            self.update_session_status()
-            
-        except Exception as e:
-            QMessageBox.critical(self, "오류", f"세션 1 처리 중 오류 발생: {e}")
-            self.status_label.setText("❌ 세션 1 처리 실패")
-    
-    def process_session2(self):
-        """세션 2: 보행 파라미터 계산"""
-        if not GAIT_ENGINE_AVAILABLE:
-            QMessageBox.warning(self, "오류", "Gait Calculation Engine이 사용할 수 없습니다.")
-            return
-        
-        self.status_label.setText("세션 2 진행 중: 보행 파라미터 계산...")
-        
-        try:
-            # 보행 계산 엔진 생성
-            engine = GaitCalculationEngine(
-                fps=self.session_manager.video_fps,
-                user_height=1.7,  # 기본 키 설정
-                video_path=self.session_manager.video_path
-            )
-            
-            # Phase 기반 보행 파라미터 계산
-            gait_results = engine.calculate_gait_parameters(
-                joint_data_list=self.session_manager.joint_data,
-                timestamps=self.session_manager.timestamps,
-                support_labels=self.session_manager.support_labels,
-                use_phase_method=True
-            )
-            
-            # 세션 2 완료
-            stride_details = gait_results.get('details', [])
-            self.session_manager.complete_session2(gait_results, stride_details)
-            
-            # 그래프 업데이트
-            self.update_graphs()
-            
-            self.status_label.setText(f"✅ 세션 2 완료: {len(stride_details)}개 stride 계산됨")
-            self.update_session_status()
-            
-        except Exception as e:
-            QMessageBox.critical(self, "오류", f"세션 2 처리 중 오류 발생: {e}")
-            self.status_label.setText("❌ 세션 2 처리 실패")
-            import traceback
-            traceback.print_exc()
-    
-    def enable_session3(self):
-        """세션 3: 시각화 모드 활성화"""
-        self.status_label.setText("🎬 세션 3: 시각화 모드 활성화됨 - 비디오 재생으로 결과를 확인하세요!")
-        
-        # 모든 표시 옵션 활성화
-        self.joints_check.setChecked(True)
-        self.labels_check.setChecked(True)
-        self.stride_check.setChecked(True)
-        
-        # 재생 컨트롤 활성화
-        self.play_btn.setEnabled(True)
-        self.prev_btn.setEnabled(True)  
-        self.next_btn.setEnabled(True)
-        self.frame_slider.setEnabled(True)
-        
-        # 첫 프레임으로 이동하여 모든 오버레이 표시
-        self.video_player.set_frame(0)
-        self.frame_slider.setValue(0)
-    
-    def extract_joint_data(self):
-        """비디오에서 관절 데이터 추출"""
-        joint_data_list = []
-        timestamps = []
-        
-        cap = cv2.VideoCapture(self.session_manager.video_path)
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        
-        # MediaPipe 초기화
-        mp_pose = mp.solutions.pose
-        pose = mp_pose.Pose(
-            static_image_mode=False,
-            model_complexity=1,
-            enable_segmentation=False,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5
-        )
-        
-        print(f"🔍 관절 데이터 추출 시작: {total_frames} 프레임")
-        
-        frame_count = 0
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
-            
-            # 프레임 처리
-            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            results = pose.process(frame_rgb)
-            
-            timestamp = frame_count / fps
-            timestamps.append(timestamp)
-            
-            # 관절 데이터 추출
-            if results.pose_landmarks:
-                landmarks = results.pose_landmarks.landmark
-                
-                joint_data = {
-                    'left_ankle': {
-                        'x': landmarks[mp_pose.PoseLandmark.LEFT_ANKLE].x,
-                        'y': landmarks[mp_pose.PoseLandmark.LEFT_ANKLE].y,
-                        'z': landmarks[mp_pose.PoseLandmark.LEFT_ANKLE].z
-                    },
-                    'right_ankle': {
-                        'x': landmarks[mp_pose.PoseLandmark.RIGHT_ANKLE].x,
-                        'y': landmarks[mp_pose.PoseLandmark.RIGHT_ANKLE].y,
-                        'z': landmarks[mp_pose.PoseLandmark.RIGHT_ANKLE].z
-                    },
-                    'left_knee': {
-                        'x': landmarks[mp_pose.PoseLandmark.LEFT_KNEE].x,
-                        'y': landmarks[mp_pose.PoseLandmark.LEFT_KNEE].y,
-                        'z': landmarks[mp_pose.PoseLandmark.LEFT_KNEE].z
-                    },
-                    'right_knee': {
-                        'x': landmarks[mp_pose.PoseLandmark.RIGHT_KNEE].x,
-                        'y': landmarks[mp_pose.PoseLandmark.RIGHT_KNEE].y,
-                        'z': landmarks[mp_pose.PoseLandmark.RIGHT_KNEE].z
-                    }
-                }
-            else:
-                # 관절을 감지하지 못한 경우 None 추가
-                joint_data = None
-            
-            joint_data_list.append(joint_data)
-            frame_count += 1
-            
-            # 진행 상황 출력 (100프레임마다)
-            if frame_count % 100 == 0:
-                print(f"  진행: {frame_count}/{total_frames} 프레임")
-        
-        cap.release()
-        pose.close()
-        
-        print(f"✅ 관절 데이터 추출 완료: {len(joint_data_list)} 프레임")
-        return joint_data_list, timestamps
-    
-    def generate_support_labels(self, total_frames):
-        """지지 라벨 생성 (더미 구현 - 실제로는 더 정교한 알고리즘 필요)"""
-        support_labels = []
-        
-        # 간단한 패턴으로 지지 라벨 생성
-        # 실제로는 발 위치, 속도 등을 분석하여 더 정확하게 생성해야 함
-        
-        frames_per_cycle = 60  # 2초 주기 (30fps 기준)
-        current_frame = 0
-        
-        while current_frame < total_frames:
-            # Double stance
-            if current_frame + 15 < total_frames:
-                support_labels.append({
-                    'phase': 'double_stance',
-                    'start_frame': current_frame,
-                    'end_frame': current_frame + 15
-                })
-                current_frame += 16
-            
-            # Right stance
-            if current_frame + 20 < total_frames:
-                support_labels.append({
-                    'phase': 'right_stance', 
-                    'start_frame': current_frame,
-                    'end_frame': current_frame + 20
-                })
-                current_frame += 21
-            
-            # Double stance
-            if current_frame + 10 < total_frames:
-                support_labels.append({
-                    'phase': 'double_stance',
-                    'start_frame': current_frame,
-                    'end_frame': current_frame + 10
-                })
-                current_frame += 11
-            
-            # Left stance
-            if current_frame + 20 < total_frames:
-                support_labels.append({
-                    'phase': 'left_stance',
-                    'start_frame': current_frame,
-                    'end_frame': current_frame + 20
-                })
-                current_frame += 21
-            
-            if current_frame >= total_frames:
-                break
-        
-        print(f"🦶 지지 라벨 생성 완료: {len(support_labels)} 개")
-        return support_labels
-
-    def reset_sessions(self):
-        """모든 세션 초기화"""
-        self.session_manager.reset()
-        
-        # UI 상태 초기화
-        self.play_btn.setEnabled(False)
-        self.prev_btn.setEnabled(False)
-        self.next_btn.setEnabled(False)
-        self.frame_slider.setEnabled(False)
-        
-        # 그래프 초기화
-        self.figure.clear()
-        self.canvas.draw()
-        
-        self.status_label.setText("🔄 세션이 초기화되었습니다. 비디오를 로드하세요.")
-        self.update_session_status()
-    
-    def update_session_status(self):
-        """세션 진행 상태 업데이트"""
-        current_session, message = self.session_manager.get_session_status()
-        
-        self.session_status_label.setText(message)
-        self.session_progress.setValue(current_session)
-        
-        # 세션별 버튼 상태 업데이트
-        if current_session == 0:
-            self.process_session_btn.setEnabled(False)
-            self.process_session_btn.setText("비디오를 먼저 로드하세요")
-        elif current_session == 1 and self.session_manager.video_path:
-            self.process_session_btn.setEnabled(True)
-            self.process_session_btn.setText("▶️ 세션 1 시작 (관절 추출)")
-        elif current_session == 2:
-            self.process_session_btn.setEnabled(True)
-            self.process_session_btn.setText("▶️ 세션 2 시작 (보행 계산)")
-        elif current_session == 3:
-            self.process_session_btn.setEnabled(True)
-            self.process_session_btn.setText("🎬 세션 3 활성화 (시각화)")
-        else:
-            self.process_session_btn.setEnabled(False)
-            self.process_session_btn.setText("모든 세션 완료")
+                self.save_skeleton_btn.setEnabled(True)  # 저장 버튼 활성화
+                print(f"비디오 로드 완료: {file_path}")
     
     def toggle_play(self):
         """재생/일시정지 토글"""
-        if not hasattr(self.session_manager, 'video_path') or not self.session_manager.video_path:
-            return
-            
-        if self.is_playing:
+        if self.playing:
             self.timer.stop()
             self.play_btn.setText("▶️ 재생")
-            self.is_playing = False
+            self.playing = False
         else:
-            # FPS에 맞춰 타이머 설정 (밀리초)
-            interval = int(1000 / self.video_player.fps)
-            self.timer.start(interval)
+            # 재생 속도에 따른 타이머 간격 조절
+            timer_interval = max(1, int(16 / self.playback_speed))  # 최소 1ms
+            self.timer.start(timer_interval)
             self.play_btn.setText("⏸️ 일시정지")
-            self.is_playing = True
+            self.playing = True
     
-    def prev_frame(self):
-        """이전 프레임"""
-        if self.video_player.current_frame > 0:
-            new_frame = self.video_player.current_frame - 1
-            self.video_player.set_frame(new_frame)
-            self.frame_slider.setValue(new_frame)
-            self.update_graph_marker()
+    def stop_video(self):
+        """비디오 정지"""
+        self.timer.stop()
+        self.play_btn.setText("▶️ 재생")
+        self.playing = False
+        self.video_player.set_frame(0)
+        self.frame_slider.setValue(0)
     
-    def next_frame(self):
-        """다음 프레임"""
+    def update_video(self):
+        """비디오 업데이트 (타이머 콜백)"""
         if self.video_player.current_frame < self.video_player.total_frames - 1:
-            new_frame = self.video_player.current_frame + 1
-            self.video_player.set_frame(new_frame)
-            self.frame_slider.setValue(new_frame)
-            self.update_graph_marker()
+            # 재생 속도에 따른 프레임 건너뛰기
+            frame_increment = max(1, int(self.playback_speed))
+            next_frame = min(
+                self.video_player.current_frame + frame_increment,
+                self.video_player.total_frames - 1
+            )
+            self.video_player.set_frame(next_frame)
+            self.frame_slider.setValue(next_frame)
+            self.update_frame_info()
         else:
-            # 끝에 도달하면 재생 중지
-            if self.is_playing:
-                self.toggle_play()
+            # 비디오 끝에 도달
+            self.timer.stop()
+            self.play_btn.setText("▶️ 재생")
+            self.playing = False
     
-    def slider_changed(self, value):
-        """슬라이더 값 변경"""
-        self.video_player.set_frame(value)
-        self.update_graph_marker()
+    def seek_frame(self, frame_number):
+        """프레임 탐색"""
+        if not self.playing:  # 재생 중이 아닐 때만 탐색
+            self.video_player.set_frame(frame_number)
+            self.update_frame_info()
     
-    def update_display_options(self):
-        """표시 옵션 업데이트"""
-        self.video_player.show_joints = self.joints_check.isChecked()
-        self.video_player.show_support_labels = self.labels_check.isChecked()
-        self.video_player.show_stride_info = self.stride_check.isChecked()
+    def update_frame_info(self):
+        """프레임 정보 업데이트"""
+        current = self.video_player.current_frame
+        total = self.video_player.total_frames
+        current_time = self.video_player.get_current_time()
         
-        # 현재 프레임 다시 그리기
-        self.video_player.set_frame(self.video_player.current_frame)
+        self.frame_info_label.setText(
+            f"프레임: {current} / {total} | 시간: {current_time:.2f}s | 속도: {self.playback_speed}x"
+        )
     
-    def update_graphs(self):
-        """그래프 업데이트"""
-        if not hasattr(self.session_manager, 'stride_details') or not self.session_manager.stride_details:
+    def set_playback_speed(self, speed):
+        """재생 속도 설정"""
+        self.playback_speed = speed
+        
+        # 모든 속도 버튼 스타일 리셋
+        for btn in [self.speed_0_5x_btn, self.speed_1x_btn, self.speed_2x_btn, 
+                   self.speed_4x_btn, self.speed_8x_btn]:
+            btn.setStyleSheet("")
+        
+        # 선택된 속도 버튼 하이라이트
+        speed_buttons = {
+            0.5: self.speed_0_5x_btn,
+            1.0: self.speed_1x_btn,
+            2.0: self.speed_2x_btn,
+            4.0: self.speed_4x_btn,
+            8.0: self.speed_8x_btn
+        }
+        
+        if speed in speed_buttons:
+            speed_buttons[speed].setStyleSheet("background-color: #4CAF50; color: white;")
+        
+        # 재생 중이면 타이머 간격 업데이트
+        if self.playing:
+            self.timer.stop()
+            timer_interval = max(1, int(16 / self.playback_speed))
+            self.timer.start(timer_interval)
+        
+        self.update_frame_info()
+        print(f"재생 속도 변경: {speed}x")
+    
+    def save_skeleton_video(self):
+        """골격 영상을 비디오 파일로 저장"""
+        if not hasattr(self.video_player, 'cap') or self.video_player.cap is None:
+            QMessageBox.warning(self, "오류", "먼저 비디오를 로드해주세요.")
             return
-            
-        self.figure.clear()
         
-        # 3개 서브플롯 생성
-        ax1 = self.figure.add_subplot(3, 1, 1)
-        ax2 = self.figure.add_subplot(3, 1, 2)
-        ax3 = self.figure.add_subplot(3, 1, 3)
+        # 저장 파일 경로 선택
+        from PyQt5.QtWidgets import QFileDialog
+        save_path, _ = QFileDialog.getSaveFileName(
+            self, "골격 영상 저장", "", 
+            "MP4 files (*.mp4);;AVI files (*.avi);;All files (*.*)"
+        )
         
-        df = pd.DataFrame(self.session_manager.stride_details)
+        if not save_path:
+            return
         
-        # 발별로 분리
-        left_data = df[df['foot'] == 'left']
-        right_data = df[df['foot'] == 'right']
+        # 확장자 자동 추가
+        if not save_path.lower().endswith(('.mp4', '.avi')):
+            save_path += '.mp4'
         
-        # Stride Time
-        if not left_data.empty:
-            ax1.plot(left_data['start_time'], left_data['stride_time'], 
-                    'o-', color='red', label='Left Foot', markersize=8)
-        if not right_data.empty:
-            ax1.plot(right_data['start_time'], right_data['stride_time'], 
-                    's-', color='blue', label='Right Foot', markersize=8)
-        ax1.set_ylabel('Stride Time (s)')
-        ax1.set_title('Stride Time vs Time')
-        ax1.legend()
-        ax1.grid(True, alpha=0.3)
+        # 재생 중이면 일시정지
+        was_playing = self.playing
+        if self.playing:
+            self.toggle_play()
         
-        # Stride Length
-        if not left_data.empty:
-            ax2.plot(left_data['start_time'], left_data['stride_length'], 
-                    'o-', color='red', label='Left Foot', markersize=8)
-        if not right_data.empty:
-            ax2.plot(right_data['start_time'], right_data['stride_length'], 
-                    's-', color='blue', label='Right Foot', markersize=8)
-        ax2.set_ylabel('Stride Length (m)')
-        ax2.set_title('Stride Length vs Time')
-        ax2.legend()
-        ax2.grid(True, alpha=0.3)
+        # 저장 시작
+        self.save_progress_label.show()
+        self.save_progress_label.setText("💾 골격 영상 저장 중...")
+        self.save_skeleton_btn.setEnabled(False)
         
-        # Velocity
-        if not left_data.empty:
-            ax3.plot(left_data['start_time'], left_data['velocity'], 
-                    'o-', color='red', label='Left Foot', markersize=8)
-        if not right_data.empty:
-            ax3.plot(right_data['start_time'], right_data['velocity'], 
-                    's-', color='blue', label='Right Foot', markersize=8)
-        ax3.set_ylabel('Velocity (m/s)')
-        ax3.set_xlabel('Time (s)')
-        ax3.set_title('Velocity vs Time')
-        ax3.legend()
-        ax3.grid(True, alpha=0.3)
-        
-        # 현재 시간 마커 저장용
-        self.time_lines = [
-            ax1.axvline(x=0, color='green', linestyle='--', linewidth=2, alpha=0.7),
-            ax2.axvline(x=0, color='green', linestyle='--', linewidth=2, alpha=0.7),
-            ax3.axvline(x=0, color='green', linestyle='--', linewidth=2, alpha=0.7)
-        ]
-        
-        self.figure.tight_layout()
-        self.canvas.draw()
-    
-    def update_graph_marker(self):
-        """그래프의 현재 시간 마커 업데이트"""
-        if hasattr(self, 'time_lines') and self.video_player.total_frames > 0:
-            current_time = self.video_player.current_frame / self.video_player.fps
-            
-            for line in self.time_lines:
-                line.set_xdata([current_time, current_time])
-            
-            self.canvas.draw_idle()
-    
-    def set_support_labels(self, support_labels):
-        """지지 라벨 데이터 설정 (외부 호출용 - 기존 호환성 유지)"""
-        print(f"🦶 외부에서 지지 라벨 설정: {len(support_labels) if support_labels else 0}개")
-        
-        # 세션 매니저에 직접 설정하고 세션 1 완료 처리
-        if support_labels:
-            # 더미 관절 데이터와 타임스탬프 생성 (실제 데이터가 없는 경우)
-            if not hasattr(self.session_manager, 'joint_data') or not self.session_manager.joint_data:
-                # 지지 라벨 수에 맞는 더미 관절 데이터 생성
-                dummy_joint_data = []
-                dummy_timestamps = []
-                
-                for i, label in enumerate(support_labels):
-                    # 간단한 더미 관절 데이터
-                    dummy_joint_data.append({
-                        'left_ankle': {'x': 0.4, 'y': 0.8, 'z': 0.5},
-                        'right_ankle': {'x': 0.6, 'y': 0.8, 'z': 0.5},
-                        'left_knee': {'x': 0.4, 'y': 0.6, 'z': 0.5},
-                        'right_knee': {'x': 0.6, 'y': 0.6, 'z': 0.5}
-                    })
-                    dummy_timestamps.append(i * (1/30.0))  # 30fps 가정
-                
-                # 세션 1 완료 처리
-                self.session_manager.complete_session1(support_labels, dummy_joint_data, dummy_timestamps)
-            else:
-                # 기존 관절 데이터가 있는 경우 라벨만 업데이트
-                self.session_manager.support_labels = support_labels
-                self.session_manager.session1_completed = True
-            
-            # UI 상태 업데이트
-            self.update_session_status()
-            self.status_label.setText(f"✅ 외부 라벨 데이터 로드 완료: {len(support_labels)}개 라벨")
-            
-            print(f"✅ 세션 1 상태 업데이트 완료 (외부 라벨 사용)")
-        else:
-            print("⚠️ 빈 라벨 데이터가 전달됨")
-    
-    def load_gait_data(self, csv_path):
-        """보행 데이터 로드 (기존 호환성 유지)"""
         try:
-            import pandas as pd
-            gait_data = pd.read_csv(csv_path, encoding='utf-8-sig')
+            self._process_skeleton_video_save(save_path)
             
-            # CSV 데이터를 stride_details 형식으로 변환
-            stride_details = []
-            for _, row in gait_data.iterrows():
-                stride_detail = {
-                    'foot': row.get('발', 'unknown'),
-                    'start_time': row.get('시작시간(s)', 0),
-                    'end_time': row.get('종료시간(s)', 0),
-                    'stride_time': row.get('Stride Time(s)', 0),
-                    'stride_length': row.get('Stride Length(m)', 0),
-                    'velocity': row.get('Velocity(m/s)', 0),
-                    'start_frame': int(row.get('시작시간(s)', 0) * 30),  # 30fps 가정
-                    'end_frame': int(row.get('종료시간(s)', 0) * 30)
-                }
-                stride_details.append(stride_detail)
+            # 저장 완료
+            self.save_progress_label.setText("✅ 골격 영상 저장 완료!")
+            self.save_progress_label.setStyleSheet("color: green; font-weight: bold;")
+            QMessageBox.information(self, "성공", f"골격 영상이 저장되었습니다:\n{save_path}")
             
-            # 더미 gait_parameters 생성
-            gait_parameters = {
-                'calculation_method': 'csv_loaded',
-                'total_frames': len(stride_details),
-                'parameters': {
-                    'stride_time': {'mean': gait_data['Stride Time(s)'].mean() if 'Stride Time(s)' in gait_data.columns else 0},
-                    'stride_length': {'mean': gait_data['Stride Length(m)'].mean() if 'Stride Length(m)' in gait_data.columns else 0},
-                    'velocity': {'mean': gait_data['Velocity(m/s)'].mean() if 'Velocity(m/s)' in gait_data.columns else 0}
-                }
-            }
-            
-            # 세션 2 완료 처리
-            self.session_manager.complete_session2(gait_parameters, stride_details)
-            
-            # 그래프 업데이트
-            self.update_graphs()
-            
-            # UI 상태 업데이트
-            self.update_session_status()
-            self.status_label.setText(f"✅ CSV 데이터 로드 완료: {len(stride_details)}개 stride")
-            
-            print(f"📊 CSV 보행 데이터 로드 완료: {len(stride_details)}개 stride")
-            return True
+            # 3초 후 메시지 숨김
+            QTimer.singleShot(3000, self.save_progress_label.hide)
             
         except Exception as e:
-            print(f"❌ CSV 파일 로드 실패: {e}")
-            return False
+            self.save_progress_label.setText("❌ 저장 실패")
+            self.save_progress_label.setStyleSheet("color: red; font-weight: bold;")
+            QMessageBox.critical(self, "오류", f"골격 영상 저장 중 오류가 발생했습니다:\n{str(e)}")
+            print(f"골격 영상 저장 오류: {e}")
+            import traceback
+            traceback.print_exc()
+        
+        finally:
+            self.save_skeleton_btn.setEnabled(True)
+            self.save_progress_label.setStyleSheet("color: blue; font-weight: bold;")
+            
+            # 원래 재생 상태로 복원
+            if was_playing:
+                self.toggle_play()
+    
+    def _process_skeleton_video_save(self, save_path):
+        """골격 영상 저장 처리"""
+        # 원본 비디오 정보 가져오기
+        original_fps = self.video_player.fps
+        width = int(self.video_player.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(self.video_player.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        total_frames = self.video_player.total_frames
+        
+        # 비디오 작성기 설정
+        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+        out = cv2.VideoWriter(save_path, fourcc, original_fps, (width + 600, height))  # 패딩 포함
+        
+        # 현재 프레임 위치 저장
+        original_frame = self.video_player.current_frame
+        
+        try:
+            # 모든 프레임 처리
+            for frame_idx in range(total_frames):
+                # 진행 상태 업데이트
+                progress = int((frame_idx / total_frames) * 100)
+                self.save_progress_label.setText(f"💾 골격 영상 저장 중... {progress}%")
+                
+                # 프레임 설정 및 처리
+                self.video_player.set_frame(frame_idx)
+                
+                # 현재 프레임 가져오기 (골격 포함)
+                frame = self.video_player.get_current_frame()
+                if frame is not None:
+                    # 골격 분석 및 시각화가 포함된 프레임 처리
+                    processed_frame = self.video_player.process_frame(frame)
+                    
+                    if processed_frame is not None:
+                        # BGR 형식으로 변환 (OpenCV 저장용)
+                        if len(processed_frame.shape) == 3:
+                            processed_frame_bgr = cv2.cvtColor(processed_frame, cv2.COLOR_RGB2BGR)
+                        else:
+                            processed_frame_bgr = processed_frame
+                        
+                        out.write(processed_frame_bgr)
+                    else:
+                        # 원본 프레임 저장 (처리 실패 시)
+                        if len(frame.shape) == 3:
+                            frame_bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+                        else:
+                            frame_bgr = frame
+                        
+                        # 패딩 추가
+                        padded_frame = cv2.copyMakeBorder(
+                            frame_bgr, 0, 0, 300, 300, 
+                            cv2.BORDER_CONSTANT, value=(0, 0, 0)
+                        )
+                        out.write(padded_frame)
+                
+                # GUI 업데이트를 위한 이벤트 처리
+                if frame_idx % 10 == 0:  # 10프레임마다 GUI 업데이트
+                    QWidget.repaint(self)
+                    
+        finally:
+            # 리소스 정리
+            out.release()
+            
+            # 원래 프레임 위치로 복원
+            self.video_player.set_frame(original_frame)
+            self.frame_slider.setValue(original_frame)
+            self.update_frame_info()
+    
+    # ============== 외부 인터페이스 메소드들 ==============
+    
+    def set_support_labels(self, support_labels, video_path=None):
+        """지지 라벨 설정 (외부에서 호출)"""
+        if hasattr(self.session_manager, 'external_support_labels'):
+            self.session_manager.external_support_labels = support_labels
+            print(f"지지 라벨 설정: {len(support_labels)}개")
+            
+            # 비디오 경로가 제공된 경우 함께 설정
+            if video_path:
+                self.set_video_path(video_path)
+                print(f"비디오 경로도 함께 설정: {video_path}")
+            
+            # 디버그: external_support_labels 확인
+            print(f"🔍 DEBUG - SessionManager에 설정된 라벨 수: {len(self.session_manager.external_support_labels)}")
+            print(f"🔍 DEBUG - VideoPlayer에서 접근 가능한 라벨 수: {len(self.video_player.external_support_labels) if self.video_player.external_support_labels else 0}")
+            
+            self.refresh_session_status()
+    
+    def set_gait_data(self, gait_data):
+        """보행 데이터 설정 (외부에서 호출)"""
+        if hasattr(self.session_manager, 'external_gait_data'):
+            self.session_manager.external_gait_data = gait_data
+            print(f"보행 데이터 설정 완료")
+            self.refresh_session_status()
+    
+    def set_video_path(self, video_path):
+        """비디오 경로 설정 (외부에서 호출)"""
+        if video_path and os.path.exists(video_path):
+            if self.video_player.load_video(video_path):
+                self.frame_slider.setMaximum(self.video_player.total_frames - 1)
+                self.update_frame_info()
+                self.video_player.set_frame(0)
+                self.save_skeleton_btn.setEnabled(True)  # 저장 버튼 활성화
+                print(f"외부에서 비디오 설정: {video_path}")
+                self.refresh_session_status()
+                return True
+        return False
+    
+    def set_session_data(self, video_path, support_labels=None, gait_data=None, session_info=None):
+        """세션 데이터 일괄 설정 (외부에서 호출)"""
+        success = self.session_manager.set_external_data(
+            video_path, support_labels, gait_data, session_info
+        )
+        
+        if success and video_path:
+            # 비디오 플레이어에도 비디오 로드
+            if self.video_player.load_video(video_path):
+                self.frame_slider.setMaximum(self.video_player.total_frames - 1)
+                self.update_frame_info()
+                self.video_player.set_frame(0)
+                self.save_skeleton_btn.setEnabled(True)  # 저장 버튼 활성화
+        
+        self.refresh_session_status()
+        return success

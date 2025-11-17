@@ -191,6 +191,8 @@ class GaitAnalyzerGUI(QMainWindow):
         self.graph_widget.setLabel('left', 'X 좌표 (정규화)')
         self.graph_widget.setLabel('bottom', '프레임')
         self.graph_widget.addLegend()
+        # 배경색을 흰색으로 설정
+        self.graph_widget.setBackground('white')
         layout.addWidget(self.graph_widget)
         
         # 보행 단계 범례
@@ -215,7 +217,7 @@ class GaitAnalyzerGUI(QMainWindow):
         self.current_frame_line = pg.InfiniteLine(
             pos=0, 
             angle=90, 
-            pen=pg.mkPen('y', width=2, style=Qt.DashLine)
+            pen=pg.mkPen('k', width=2, style=Qt.DashLine)
         )
         self.graph_widget.addItem(self.current_frame_line)
         

@@ -166,6 +166,8 @@ class DataSynchronizationWidget(QWidget):
         self.sync_plot_widget.setLabel('left', 'IMU 값')
         self.sync_plot_widget.setLabel('bottom', '시간 (초)')
         self.sync_plot_widget.setMinimumHeight(450)
+        # 배경색을 흰색으로 설정
+        self.sync_plot_widget.setBackground('white')
         graph_layout.addWidget(self.sync_plot_widget)
         
         self.viz_tabs.addTab(graph_tab, "📈 시간축 그래프")    
@@ -428,12 +430,12 @@ class DataSynchronizationWidget(QWidget):
                 self.video_path, self.imu_data, self.support_labels, self.current_session_data
             )
             
-            # 3번째 탭(비디오 검증)에 지지 라벨 데이터 전달
+            # 3번째 탭(비디오 검증)에 지지 라벨 데이터 전달 (비디오 경로 포함)
             if hasattr(main_window, 'validation_widget'):
-                main_window.validation_widget.set_support_labels(self.support_labels)
-                print("✅ 3번째 탭으로 지지 라벨 전달 완료")
+                main_window.validation_widget.set_support_labels(self.support_labels, self.video_path)
+                print("3번째 탭으로 지지 라벨 및 비디오 경로 전달 완료")
             
-            print("✅ 보행 지표 계산 기능이 활성화되었습니다.")
+            print("보행 지표 계산 기능이 활성화되었습니다.")
     
     def display_loaded_metadata(self):
         """로드된 데이터의 메타데이터 표시 - GaitAnalysisUtils 사용"""
@@ -635,7 +637,8 @@ class DataSynchronizationWidget(QWidget):
     
     def plot_sensor_data(self, frame_numbers, frame_imu_data):
         """센서 데이터 플롯"""
-        colors = ['r', 'g', 'b', 'c', 'm', 'y']
+        # 흰 배경에서 잘 보이는 진한 색상들
+        colors = ['#d62728', '#2ca02c', '#1f77b4', '#ff7f0e', '#9467bd', '#8c564b']
         plot_index = 0
         
         # IMU 컬럼명 정확히 가져오기
@@ -657,7 +660,8 @@ class DataSynchronizationWidget(QWidget):
                 if col_name in frame_imu_data and len(frame_imu_data[col_name]) > 0:
                     self.sync_plot_widget.plot(
                         frame_numbers, frame_imu_data[col_name],
-                        pen=colors[plot_index % len(colors)], name=f"{label} ({col_name})"
+                        pen=pg.mkPen(colors[plot_index % len(colors)], width=2.5), 
+                        name=f"{label} ({col_name})"
                     )
                     plot_index += 1
                     print(f"✅ {label} 플롯 완료: {col_name}")
@@ -674,7 +678,8 @@ class DataSynchronizationWidget(QWidget):
                 if col_name in frame_imu_data and len(frame_imu_data[col_name]) > 0:
                     self.sync_plot_widget.plot(
                         frame_numbers, frame_imu_data[col_name],
-                        pen=colors[plot_index % len(colors)], name=f"{label} ({col_name})"
+                        pen=pg.mkPen(colors[plot_index % len(colors)], width=2.5), 
+                        name=f"{label} ({col_name})"
                     )
                     plot_index += 1
                     print(f"✅ {label} 플롯 완료: {col_name}")

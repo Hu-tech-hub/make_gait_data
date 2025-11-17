@@ -1,121 +1,25 @@
-# Vision Gait Analysis System Dependencies
-# MediaPipe-based Gait Event Detection and Analysis System
-# Compatible with Python 3.8+
+# Vision Gait Analysis - Core Dependencies
+# 직접 사용하는 주요 패키지만 포함 (transitive 의존성 제외)
 
-# === Core Computer Vision and Media Processing ===
-# Computer vision and video processing
-opencv-python==4.11.0.86
-opencv-contrib-python==4.11.0.86
+# Deep Learning & ML
+tensorflow>=2.13.0,<3.0.0
+numpy>=1.24.0
+pandas>=2.0.0
 
-# Pose estimation and joint detection - MediaPipe
-mediapipe==0.10.21
+# Computer Vision
+opencv-contrib-python>=4.8.0
+scikit-image>=0.21.0
+scikit-learn>=1.3.0
 
-# === Numerical Computing and Data Processing ===
-# Basic numerical operations and array processing
-numpy==1.26.4
+# GUI
+PyQt6>=6.5.0
+matplotlib>=3.7.0
 
-# === Signal Processing and Scientific Computing ===
-# Signal filtering, peak detection, noise reduction
-scipy==1.15.3
+# Data Processing & Utilities
+scipy>=1.11.0
+tqdm>=4.66.0
+Pillow>=10.0.0
 
-# === Machine Learning and Deep Learning ===
-# Deep learning framework for time series regression models
-tensorflow==2.19.0
-tensorboard==2.19.0
-tensorboard-data-server==0.7.2
-keras==3.10.0
-
-# Machine learning utilities
-scikit-learn==1.7.0
-
-# === Additional ML Dependencies ===
-absl-py==2.3.0
-astunparse==1.6.3
-flatbuffers==25.2.10
-gast==0.6.0
-google-pasta==0.2.0
-grpcio==1.72.1
-h5py==3.14.0
-jax==0.6.1
-jaxlib==0.6.1
-libclang==18.1.1
-ml_dtypes==0.5.1
-namex==0.1.0
-opt_einsum==3.4.0
-sentencepiece==0.2.0
-termcolor==3.1.0
-wrapt==1.17.2
-
-# === Visualization and Plotting ===
-# General plotting and visualization
-matplotlib==3.10.3
-seaborn==0.13.2
-contourpy==1.3.2
-cycler==0.12.1
-fonttools==4.58.1
-kiwisolver==1.4.8
-
-# === Utility Libraries ===
-# Progress bar display for batch processing
-tqdm==4.67.1
-
-# Threading and job management
-joblib==1.5.1
-threadpoolctl==3.6.0
-
-# === Audio Processing ===
-# Audio device handling (if needed for audio-visual gait analysis)
-sounddevice==0.5.2
-
-# === Core System Dependencies ===
-# Configuration and data handling
-PyYAML==6.0.2
-Markdown==3.8
-MarkupSafe==3.0.2
-
-# Rich text and formatting
-rich==14.0.0
-markdown-it-py==3.0.0
-mdurl==0.1.2
-colorama==0.4.6
-
-# === Network and Communication ===
-requests==2.32.3
-urllib3==2.4.0
-certifi==2025.4.26
-charset-normalizer==3.4.2
-idna==3.10
-
-# === System Utilities ===
-# Date and time handling
-python-dateutil==2.9.0.post0
-pytz==2025.2
-tzdata==2025.2
-
-# Type checking and validation
-typing_extensions==4.14.0
-attrs==25.3.0
-
-# Development tools
-setuptools==80.9.0
-wheel==0.45.1
-six==1.17.0
-
-# Build system
-cffi==1.17.1
-uv==0.7.12
-
-# Web framework (for potential web interface)
-Werkzeug==3.1.3
-
-# === Installation Notes ===
-# This requirements.txt contains the exact versions of packages
-# currently installed in the vision_gait_env environment.
-# 
-# To install these exact versions:
-# pip install -r requirements.txt
-#
-# To create a new environment with these packages:
-# python -m venv vision_gait_env
-# source vision_gait_env/bin/activate  # On Windows: vision_gait_env\Scripts\activate
-# pip install -r requirements.txt 
+# Development (Optional - 개발시만 필요)
+# jupyter>=1.0.0
+# jupyterlab>=4.0.0
