@@ -16,6 +16,9 @@ gait_calculation_engine.py를 사용하여 여러 세션을 일괄 처리해서
 출력: stride_analysis_results/S01T01R01_stride_labels.csv
 """
 
+# MediaPipe 임포트 (PyQt5보다 먼저 import 필수!)
+import mediapipe as mp
+
 import sys
 import os
 import json
@@ -27,7 +30,6 @@ import pandas as pd
 from pathlib import Path
 from datetime import datetime
 import cv2
-import mediapipe as mp
 import numpy as np
 
 # 로컬 모듈

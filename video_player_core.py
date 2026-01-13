@@ -7,18 +7,18 @@ Author: Assistant
 Date: 2025-06-14
 """
 
-import cv2
-import numpy as np
-from PyQt5.QtWidgets import QLabel, QMessageBox
-from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QImage, QPixmap
-
-# MediaPipe 임포트
+# MediaPipe 임포트 (PyQt5보다 먼저 import 필수!)
 try:
     import mediapipe as mp
     MEDIAPIPE_AVAILABLE = True
 except ImportError:
     MEDIAPIPE_AVAILABLE = False
+
+import cv2
+import numpy as np
+from PyQt5.QtWidgets import QLabel, QMessageBox
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QImage, QPixmap
 
 
 class VideoPlayerCore(QLabel):

@@ -1,3 +1,11 @@
+# MediaPipe 임포트 (PyQt5보다 먼저 import 필수!)
+try:
+    import mediapipe as mp
+    MEDIAPIPE_AVAILABLE = True
+except Exception as e:
+    MEDIAPIPE_AVAILABLE = False
+    print(f"MediaPipe 로드 실패: {type(e).__name__}: {str(e)}")
+
 import json
 import cv2
 import numpy as np
@@ -14,14 +22,6 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import QThread, pyqtSignal, Qt
 from PyQt5.QtGui import QFont
-
-# MediaPipe 임포트 (보행 지표 계산용)
-try:
-    import mediapipe as mp
-    MEDIAPIPE_AVAILABLE = True
-except ImportError:
-    MEDIAPIPE_AVAILABLE = False
-    print("MediaPipe가 설치되지 않았습니다. 보행 지표 계산 기능이 제한됩니다.")
 
 # 새로운 보행 계산 엔진 임포트
 try:

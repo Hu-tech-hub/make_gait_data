@@ -7,6 +7,13 @@ Author: Assistant
 Date: 2025-06-14
 """
 
+# MediaPipe 임포트 (PyQt5보다 먼저 import 필수!)
+try:
+    import mediapipe as mp
+    MEDIAPIPE_AVAILABLE = True
+except ImportError:
+    MEDIAPIPE_AVAILABLE = False
+
 import os
 import cv2
 import time
@@ -23,13 +30,6 @@ from skeleton_analyzer import SkeletonAnalyzer
 from gait_analyzer import GaitAnalyzer
 from stride_analyzer import StrideAnalyzer
 from ui_renderer import UIRenderer
-
-# MediaPipe 임포트
-try:
-    import mediapipe as mp
-    MEDIAPIPE_AVAILABLE = True
-except ImportError:
-    MEDIAPIPE_AVAILABLE = False
 
 
 class IntegratedVideoPlayer(VideoPlayerCore):

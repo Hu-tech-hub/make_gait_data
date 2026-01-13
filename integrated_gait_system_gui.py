@@ -8,6 +8,13 @@ Author: Assistant
 Date: 2025-06-14
 """
 
+# CRITICAL: MediaPipe를 PyQt5보다 먼저 import (DLL 충돌 방지)
+try:
+    import mediapipe as mp
+    print(f"✓ MediaPipe {mp.__version__} 로드 성공")
+except Exception as e:
+    print(f"✗ MediaPipe 로드 실패: {e}")
+
 import sys
 from PyQt5.QtWidgets import QApplication
 from main_window import MainWindow
